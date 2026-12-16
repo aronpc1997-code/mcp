@@ -7,5 +7,11 @@
     "source_branch_patterns": [],
     "target_branches": []
   },
+  "repository_creation": {
+    "projects": [],
+    "allowed_names": [],
+    "required_prefix": null,
+    "allowed_default_branches": []
+  },
   "blocked_environment_markers": []
 }

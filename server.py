@@ -493,6 +493,16 @@ def build_server(
             return run(lambda c: c.add_pull_request_comment(pull_request_id, text, repository, operation_id),
                        devops_write_client)
 
+        @server.tool(annotations=WRITE_ADDITIVE, description=(
+            "Crea un repositorio Git vacío en un proyecto autorizado. Solo nombres con entrada explícita en"
+            " repository_creation.allowed_names (y prefijo obligatorio si la política lo define); rama por defecto"
+            " opcional de una lista cerrada. Sin forks, importación ni cambios a repositorios existentes."
+            + devops_two_step))
+        def create_repository(name: str | None = None, project: str | None = None,
+                              default_branch: str | None = None, operation_id: str | None = None) -> dict:
+            return run(lambda c: c.create_repository(name, project, default_branch, operation_id),
+                       devops_write_client)
+
     if enable_wiki or wiki_write_registered:
         @server.tool(annotations=READ_ONLY)
         def list_wikis(project: str | None = None) -> dict:

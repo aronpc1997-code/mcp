@@ -306,7 +306,8 @@ PIPELINE_TOOLS = {"list_pipelines", "list_pipeline_runs", "get_pipeline_run", "g
 SONAR_TOOLS = {"list_sonar_projects", "get_sonar_quality_gate", "get_sonar_metrics", "list_sonar_issues"}
 PR_TOOLS = {"list_pull_requests", "get_pull_request", "get_pull_request_changes", "get_pull_request_threads",
             "get_pull_request_statuses"}
-DEVOPS_WRITE_TOOLS = {"run_pipeline", "create_pull_request", "update_pull_request", "add_pull_request_comment"}
+DEVOPS_WRITE_TOOLS = {"run_pipeline", "create_pull_request", "update_pull_request", "add_pull_request_comment",
+                      "create_repository"}
 
 
 class DevOpsRegistrationTests(unittest.TestCase):

@@ -21,7 +21,11 @@ POLICY = dw.DevOpsWritePolicy(
                13: {"project": "TribuFinanciamiento", "name": "neo-web-fe-deploy", "environment": "produccion",
                     "allowed_branches": ("main",), "template_parameters": {}}},
     source_patterns=("feature/*", "bugfix/*"), target_branches=("develop",),
-    blocked_environments=dw.DEFAULT_BLOCKED_ENVIRONMENTS)
+    blocked_environments=dw.DEFAULT_BLOCKED_ENVIRONMENTS,
+    repository_creation={"projects": ("TribuFinanciamiento",), "allowed_names": ("tfn-nuevo-api", "tfn-prod-api"),
+                         "required_prefix": "tfn-", "allowed_default_branches": ("main", "develop")})
+NEW_REPO = "tfn-nuevo-api"
+REPO_ID = "0f1e2d3c-0000-4000-8000-000000000001"
 
 
 def pr(**overrides):
@@ -44,6 +48,12 @@ def routes(extra=()):
         ("GET", PR_BASE, json_response(pr())),
         ("PATCH", f"/_apis/git/repositories/{REPO}/pullrequests/88", json_response({"pullRequestId": 88, "title": "n"})),
         ("POST", f"{PR_BASE}/threads", json_response({"id": 5})),
+        ("GET", "/_apis/projects/TribuFinanciamiento", json_response({"id": "proj-guid-1", "name": "TribuFinanciamiento"})),
+        ("GET", f"/_apis/git/repositories/{NEW_REPO}", raw_response(b"", 404)),
+        ("POST", "/TribuFinanciamiento/_apis/git/repositories",
+         json_response({"id": REPO_ID, "name": NEW_REPO,
+                        "remoteUrl": f"https://bancoguayaquil@dev.azure.com/bancoguayaquil/TribuFinanciamiento/_git/{NEW_REPO}"})),
+        ("PATCH", f"/_apis/git/repositories/{REPO_ID}", json_response({"id": REPO_ID, "defaultBranch": "refs/heads/main"})),
     ]
 
 
@@ -55,7 +65,7 @@ class WriteCase(unittest.TestCase):
         self.store = abw.OperationStore(self.state, self.clock)
         self.approver = FakeApprover()
         self.transport = RoutedTransport(routes(extra))
-        creds = credentials or {"pipelines": FAKE_PAT, "pull_requests": FAKE_PAT}
+        creds = credentials or {"pipelines": FAKE_PAT, "pull_requests": FAKE_PAT, "repositories": FAKE_PAT}
         return dw.DevOpsWriteClient(creds, policy, self.store, self.approver, transport=self.transport,
                                     real_writes=real, clock=self.clock, approval_wait=0)
 
@@ -221,6 +231,100 @@ class PullRequestWriteTests(WriteCase):
             client.add_pull_request_comment(88, "x")
 
 
+class RepositoryCreateTests(WriteCase):
+    def test_policy_blocks_without_explicit_entry(self):
+        client = self.make(real=True)
+        cases = [({"name": "tfn-otro-api"}, azdo.InvalidParameterError),           # sin entrada en allowed_names
+                 ({"name": "nuevo-api"}, azdo.InvalidParameterError),              # sin prefijo obligatorio
+                 ({"name": "tfn-nuevo-api", "project": "OtroProyecto"}, azdo.NotFoundError),
+                 ({"name": "tfn-nuevo-api", "default_branch": "release/x"}, azdo.InvalidParameterError),
+                 ({"name": "tfn-prod-api"}, azdo.InvalidParameterError),           # ambiente productivo bloqueado
+                 ({"name": "../tfn-x"}, azdo.InvalidParameterError),
+                 ({"name": ""}, azdo.InvalidParameterError)]
+        for kwargs, exc in cases:
+            with self.assertRaises(exc, msg=kwargs):
+                client.create_repository(**kwargs)
+        self.assertEqual(self.approver.requests, [])
+        self.assertEqual(self.writes(), [])
+
+    def test_operation_not_enabled_or_empty_section(self):
+        base = dict(operations=("run_pipeline",), projects=("TribuFinanciamiento",), repositories=(REPO,),
+                    pipelines={}, source_patterns=(), target_branches=(),
+                    blocked_environments=dw.DEFAULT_BLOCKED_ENVIRONMENTS)
+        client = self.make(real=True, policy=dw.DevOpsWritePolicy(**base))
+        with self.assertRaises(azdo.InvalidParameterError):
+            client.create_repository(NEW_REPO)
+        client = self.make(real=True, policy=dw.DevOpsWritePolicy(**{**base, "operations": ("create_repository",)}))
+        with self.assertRaises(azdo.NotFoundError):  # sección repository_creation vacía: ningún proyecto
+            client.create_repository(NEW_REPO)
+        self.assertEqual(self.writes(), [])
+
+    def test_approval_rejected_or_pending_creates_nothing(self):
+        client = self.make(real=True)
+        prepared = client.create_repository(NEW_REPO, default_branch="main")
+        self.assertEqual(prepared["status"], "pending_approval")
+        self.assertEqual(len(self.approver.requests), 1)
+        with self.assertRaises(abw.ApprovalRequiredError):  # sin decisión
+            client.create_repository(operation_id=prepared["operation_id"])
+        self.approver.decide(False)
+        with self.assertRaises(abw.ApprovalRequiredError):
+            client.create_repository(operation_id=prepared["operation_id"])
+        self.assertEqual(self.writes(), [])
+
+    def test_real_write_flag_required(self):
+        client = self.make(real=False)
+        prepared = client.create_repository(NEW_REPO)
+        self.approver.decide(True)
+        with self.assertRaises(abw.WriteDisabledError):
+            client.create_repository(operation_id=prepared["operation_id"])
+        self.assertEqual(self.writes(), [])
+
+    def test_successful_creation(self):
+        client = self.make(real=True)
+        prepared = client.create_repository("TFN-NUEVO-API", default_branch="main")
+        self.assertEqual(prepared["request"]["body"], {"name": NEW_REPO, "project": {"id": "proj-guid-1"}})
+        self.approver.decide(True)
+        result = client.create_repository(operation_id=prepared["operation_id"])
+        self.assertEqual((result["status"], result["repository_id"], result["name"]), ("executed", REPO_ID, NEW_REPO))
+        self.assertEqual(result["web_url"],
+                         f"https://dev.azure.com/bancoguayaquil/TribuFinanciamiento/_git/{NEW_REPO}")
+        self.assertTrue(result["default_branch_applied"])
+        text = json.dumps(result)
+        self.assertNotIn("@dev.azure.com", text)   # no se devuelve remoteUrl con userinfo
+        self.assertNotIn(FAKE_PAT, text)
+        writes = self.writes()
+        self.assertEqual([(c["method"], c["body"]) for c in writes],
+                         [("POST", {"name": NEW_REPO, "project": {"id": "proj-guid-1"}}),
+                          ("PATCH", {"defaultBranch": "refs/heads/main"})])
+        self.assertEqual(writes[0]["query"]["api-version"], "7.1")
+        self.assertTrue(client.create_repository(operation_id=prepared["operation_id"])["replayed"])
+        self.assertEqual(len(self.writes()), 2)
+        audit = (self.state / "audit.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(FAKE_PAT, audit)
+        self.assertEqual([json.loads(l)["event"] for l in audit.splitlines()], ["prepared", "approved", "executed"])
+
+    def test_duplicate_repository(self):
+        client = self.make(extra=[("GET", f"/_apis/git/repositories/{NEW_REPO}", json_response({"id": "x"}))])
+        with self.assertRaises(abw.DuplicateError):
+            client.create_repository(NEW_REPO)
+        self.assertEqual(self.approver.requests, [])
+
+    def test_default_branch_failure_is_reported(self):
+        client = self.make(real=True, extra=[("PATCH", f"/_apis/git/repositories/{REPO_ID}",
+                                              raw_response(b"SENSITIVE", 400))])
+        prepared = client.create_repository(NEW_REPO, default_branch="develop")
+        self.approver.decide(True)
+        result = client.create_repository(operation_id=prepared["operation_id"])
+        self.assertEqual(result["repository_id"], REPO_ID)
+        self.assertFalse(result["default_branch_applied"])
+        self.assertNotIn("SENSITIVE", json.dumps(result))
+
+    def test_missing_credential(self):
+        client = self.make(credentials={"pull_requests": FAKE_PAT})
+        with self.assertRaises(azdo.ConfigurationError):
+            client.create_repository(NEW_REPO)
+
+
 class PolicyAndGuardTests(unittest.TestCase):
     def load(self, data):
         tmp = Path(tempfile.mkdtemp())
@@ -232,6 +336,7 @@ class PolicyAndGuardTests(unittest.TestCase):
         policy = dw.DevOpsWritePolicy.load()
         self.assertEqual(policy.operations, ())
         self.assertEqual(policy.pipelines, {})
+        self.assertEqual(policy.repository_creation["allowed_names"], ())
         state = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, state, ignore_errors=True)
         client = dw.DevOpsWriteClient({"pipelines": FAKE_PAT, "pull_requests": FAKE_PAT}, policy,
@@ -239,14 +344,20 @@ class PolicyAndGuardTests(unittest.TestCase):
         for call in (lambda: client.run_pipeline(pipeline_id=12, branch="develop"),
                      lambda: client.create_pull_request(REPO, "feature/a", "develop", "t"),
                      lambda: client.update_pull_request(88, REPO, title="t"),
-                     lambda: client.add_pull_request_comment(88, "t")):
+                     lambda: client.add_pull_request_comment(88, "t"),
+                     lambda: client.create_repository("tfn-nuevo-api")):
             with self.assertRaises(azdo.InvalidParameterError):
                 call()
 
     def test_policy_fails_closed_and_keeps_production_blocked(self):
         for data in ("{", "[]", {"allowed_operations": ["delete_branch"]}, {"projects": ["*"]},
                      {"repositories": ["neo-*"]}, {"pipelines": [{"id": "12"}]},
-                     {"pipelines": [{"id": 1, "project": "P", "environment": "dev", "template_parameters": {"a": "b"}}]}):
+                     {"pipelines": [{"id": 1, "project": "P", "environment": "dev", "template_parameters": {"a": "b"}}]},
+                     {"repository_creation": {"allowed_names": ["tfn-*"]}},
+                     {"repository_creation": {"allowed_names": ["otro"], "required_prefix": "tfn-"}},
+                     {"repository_creation": {"allowed_names": ["../x"]}},
+                     {"repository_creation": {"extra": True}},
+                     {"repository_creation": {"allowed_default_branches": ["bad..branch"]}}):
             with self.assertRaises(azdo.ConfigurationError, msg=data):
                 self.load(data)
         policy = self.load({"blocked_environment_markers": []})
@@ -269,7 +380,14 @@ class PolicyAndGuardTests(unittest.TestCase):
                ("POST", base + f"git/repositories/{REPO}/refs", [{"name": "refs/heads/x"}]),
                ("POST", base + "policy/configurations", {}),
                ("PUT", base + "pipelines/12", {}),
-               ("POST", "https://dev.azure.com/otraorg/P/_apis/pipelines/12/runs", {})]
+               ("POST", "https://dev.azure.com/otraorg/P/_apis/pipelines/12/runs", {}),
+               ("POST", base + "git/repositories", {"name": "x", "parentRepository": {"id": "y"}}),
+               ("POST", base + "git/repositories", {"project": {"id": "p"}}),
+               ("PATCH", base + "git/repositories/abc", {"name": "renombrado"}),
+               ("PATCH", base + "git/repositories/abc", {"defaultBranch": "refs/heads/x", "isDisabled": True}),
+               ("DELETE", base + "git/repositories/abc", None)]
+        dw.assert_allowed_write("POST", base + "git/repositories", {"name": "x", "project": {"id": "p"}})
+        dw.assert_allowed_write("PATCH", base + "git/repositories/abc", {"defaultBranch": "refs/heads/main"})
         for method, url, body in bad:
             with self.assertRaises(azdo.ConfigurationError, msg=f"{method} {url} {body}"):
                 dw.assert_allowed_write(method, url, body)

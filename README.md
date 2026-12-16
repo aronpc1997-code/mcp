@@ -309,6 +309,7 @@ Cada módulo se habilita por separado (`-EnablePipelines`, `-EnablePullRequests`
 | Sonar (lectura) | Token de usuario con permiso *Browse* | [sonar_policy.json](sonar_policy.json) |
 | Ejecutar pipelines (preparado) | Build (Read & execute) — `vso.build_execute` | [devops_write_policy.json](devops_write_policy.json) |
 | Escribir PR (preparado) | Code (Read & write) — `vso.code_write` | [devops_write_policy.json](devops_write_policy.json) |
+| Crear repositorios (preparado) | Code (Read, write & manage) — `vso.code_manage` | [devops_write_policy.json](devops_write_policy.json): `repository_creation` |
 
 PR usa el mismo alcance que Repos (Code: Read) y la misma allowlist. Hilos y estados de PR listan además `vso.threads_full` / `vso.code_status` en la
 documentación; validar en la primera consulta real que Code (Read) sea suficiente.
@@ -376,6 +377,44 @@ ramas). Aunque se habiliten, nunca se envían `variables`, `yamlOverride`, `stag
 completar/abandonar PR, autocompletado, opciones de merge, bypass de políticas, borrado de ramas o cambios de
 políticas. Los ambientes productivos (`prod`, `prd`, `produccion`, `production`, `live`) quedan bloqueados aunque
 se quiten de la política.
+
+#### Crear repositorios Git (`create_repository`)
+
+Mismo modelo que las demás escrituras DevOps: política local, dos etapas, diálogo de aprobación local y
+`AZDO_DEVOPS_REAL_WRITES=1`. Parámetros: `name`, `project` (opcional; por defecto el proyecto configurado),
+`default_branch` (opcional) y `operation_id` (solo para ejecutar).
+
+```json
+"allowed_operations": ["create_repository"],
+"repository_creation": {
+  "projects": ["TribuFinanciamiento"],
+  "allowed_names": ["tfn-ejemplo-api"],
+  "required_prefix": "tfn-",
+  "allowed_default_branches": ["main", "develop"]
+}
+```
+
+- **Sin entrada explícita no se crea nada:** la operación debe estar en `allowed_operations`, el proyecto en
+  `repository_creation.projects` y el nombre exacto en `allowed_names` (sin comodines; mayúsculas/minúsculas
+  indistintas). Si hay `required_prefix`, el nombre debe empezar por él y la política se rechaza si algún
+  `allowed_names` no lo cumple. La política distribuida deja la sección vacía.
+- Nombres: letras, números, `.`, `_` y `-`, máx. 64; no se permite `..` ni terminar en `.`. Un nombre con
+  marcador de producción (`prod`, `prd`, …) se rechaza.
+- Al preparar: consulta el id del proyecto (`GET _apis/projects/{proyecto}`) y comprueba que el repositorio no
+  exista (`GET _apis/git/repositories/{nombre}`). Al ejecutar, vuelve a comprobar política y ausencia.
+- Solicitud: `POST {org}/{proyecto}/_apis/git/repositories?api-version=7.1` con cuerpo `{"name", "project": {"id"}}`
+  únicamente (sin `parentRepository`: no hay forks ni importación). El guardián de rutas rechaza cualquier otro
+  campo.
+- `default_branch`: debe estar en `allowed_default_branches`. Tras crear el repositorio se envía
+  `PATCH _apis/git/repositories/{id}` con solo `defaultBranch`. Un repositorio recién creado está vacío; **no está
+  verificado contra Azure DevOps real** si acepta fijar la rama por defecto antes del primer push. Si la rechaza,
+  el resultado indica `default_branch_applied: false` con una advertencia y la creación no se deshace.
+- Respuesta: `repository_id`, `name`, `project` y `web_url` construida localmente. No se devuelven `remoteUrl`,
+  `sshUrl` ni credenciales; la auditoría (`%LOCALAPPDATA%\MCP-LOCAL-AZUREBG\devops-write\audit.jsonl`) no incluye
+  el PAT.
+- Credencial: `AZURE_DEVOPS_REPO_CREATE_PAT` si existe; si no, `AZURE_DEVOPS_PAT`. Crear repositorios requiere el
+  alcance *Code (Read, write & manage)* y el permiso *Create repository* en el proyecto; validar con el
+  administrador de Azure DevOps antes de habilitarlo.
 
 ## Azure DevOps Wiki (v0.9, deshabilitada por defecto)
 

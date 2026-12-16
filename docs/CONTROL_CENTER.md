@@ -45,7 +45,7 @@ conexión de Claude siguen funcionando igual.
 | EnablePipelines | `AZDO_ENABLE_PIPELINES` | Independiente. |
 | EnablePullRequests | `AZDO_ENABLE_PULL_REQUESTS` | Independiente. |
 | EnableSonar | `AZDO_ENABLE_SONAR` | Requiere `SONAR_TOKEN`. |
-| EnableDevOpsWrite | `AZDO_ENABLE_DEVOPS_WRITE` | Solo preparación: `AZDO_DEVOPS_REAL_WRITES` nunca se define. |
+| EnableDevOpsWrite | `AZDO_ENABLE_DEVOPS_WRITE` | Solo preparación: `AZDO_DEVOPS_REAL_WRITES` nunca se define. Incluye `create_repository` (crear repositorios Git), limitada por `repository_creation` en `devops_write_policy.json`; vacía por defecto. Requiere PAT con Code (Read, write & manage). |
 | EnableWiki | `AZDO_ENABLE_WIKI` | Independiente. |
 | EnableWikiWrite | `AZDO_ENABLE_WIKI_WRITE` + `AZDO_WIKI_REAL_WRITES` | Independiente; registra también la lectura. Requiere aprobador local. |
 | EnableSqlMetadata | `AZDO_ENABLE_SQL` | Bloqueado en la práctica (certificado TLS del servidor SQL). |

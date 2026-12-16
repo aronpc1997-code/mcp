@@ -1,4 +1,5 @@
-"""Escrituras controladas de Azure DevOps: ejecutar pipelines y crear/actualizar/comentar Pull Requests.
+"""Escrituras controladas de Azure DevOps: ejecutar pipelines, crear/actualizar/comentar Pull Requests y crear
+repositorios Git.
 
 Estado: PREPARADAS, SIN SOLICITUDES REALES. Las solicitudes POST/PATCH requieren AZDO_DEVOPS_REAL_WRITES=1,
 que start-mcp.ps1 no define en esta fase. Además:
@@ -30,11 +31,17 @@ from azure_devops import AzureDevOpsError, ConfigurationError, InvalidParameterE
 
 PIPELINES_RUN_PAT_ENV = "AZURE_DEVOPS_PIPELINES_RUN_PAT"   # Build (Read & execute)
 PR_WRITE_PAT_ENV = "AZURE_DEVOPS_PR_WRITE_PAT"             # Code (Read & write)
+REPO_CREATE_PAT_ENV = "AZURE_DEVOPS_REPO_CREATE_PAT"       # Code (Read, write & manage)
 REAL_WRITES_ENV = "AZDO_DEVOPS_REAL_WRITES"
 POLICY_FILE = Path(__file__).with_name("devops_write_policy.json")
-OPERATIONS = ("run_pipeline", "create_pull_request", "update_pull_request", "add_pull_request_comment")
+OPERATIONS = ("run_pipeline", "create_pull_request", "update_pull_request", "add_pull_request_comment",
+              "create_repository")
 CREDENTIAL_FOR = {"run_pipeline": "pipelines", "create_pull_request": "pull_requests",
-                  "update_pull_request": "pull_requests", "add_pull_request_comment": "pull_requests"}
+                  "update_pull_request": "pull_requests", "add_pull_request_comment": "pull_requests",
+                  "create_repository": "repositories"}
+CREDENTIAL_ENVS = (("pipelines", PIPELINES_RUN_PAT_ENV), ("pull_requests", PR_WRITE_PAT_ENV),
+                   ("repositories", REPO_CREATE_PAT_ENV))
+_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFAULT_BLOCKED_ENVIRONMENTS = ("prod", "prd", "produccion", "producción", "production", "live")
 MAX_TITLE_CHARS = 400
 MAX_DESCRIPTION_CHARS = 4000  # límite documentado para la descripción del PR
@@ -47,9 +54,17 @@ _SEG = r"[^/]+"
 _WRITE_ROUTES = {
     "POST": (re.compile(rf"^/{_ORG}/{_SEG}/_apis/pipelines/\d+/runs$"),
              re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}/pullrequests$"),
-             re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}/pullRequests/\d+/threads$")),
-    "PATCH": (re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}/pullrequests/\d+$"),),
+             re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}/pullRequests/\d+/threads$"),
+             re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories$")),
+    "PATCH": (re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}/pullrequests/\d+$"),
+              re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}$")),
 }
+# Creación de repositorios: solo nombre y proyecto (sin forks: parentRepository); el PATCH posterior del
+# repositorio solo puede fijar la rama por defecto (no renombra, no deshabilita, no cambia otro campo).
+_REPO_CREATE_PATH = re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories$")
+_REPO_PATCH_PATH = re.compile(rf"^/{_ORG}/{_SEG}/_apis/git/repositories/{_SEG}$")
+_REPO_CREATE_KEYS = frozenset({"name", "project"})
+_REPO_PATCH_KEYS = frozenset({"defaultBranch"})
 _FORBIDDEN_BODY_KEYS = frozenset({
     "variables", "yamlOverride", "stagesToSkip", "previewRun", "autoCompleteSetBy", "completionOptions",
     "mergeOptions", "bypassPolicy", "deleteSourceBranch", "reviewers",
@@ -67,6 +82,12 @@ def assert_allowed_write(method: str, url: str, body: Any) -> None:
     path = urllib.parse.urlsplit(url).path
     if not any(r.fullmatch(path) for r in _WRITE_ROUTES.get(method, ())):
         raise ConfigurationError("Operación de escritura no permitida.")
+    if method == "POST" and _REPO_CREATE_PATH.fullmatch(path):
+        if not isinstance(body, dict) or not body.get("name") or set(body) - _REPO_CREATE_KEYS:
+            raise ConfigurationError("La creación de repositorios solo admite nombre y proyecto.")
+    if method == "PATCH" and _REPO_PATCH_PATH.fullmatch(path):
+        if not isinstance(body, dict) or set(body) != _REPO_PATCH_KEYS:
+            raise ConfigurationError("En un repositorio solo se permite fijar la rama por defecto.")
     if isinstance(body, dict):
         forbidden = _FORBIDDEN_BODY_KEYS | (_FORBIDDEN_PATCH_KEYS if method == "PATCH" else frozenset())
         if set(body) & forbidden:
@@ -96,8 +117,12 @@ def _str_list(value: Any, label: str) -> tuple[str, ...]:
 class DevOpsWritePolicy:
     def __init__(self, operations: tuple[str, ...], projects: tuple[str, ...], repositories: tuple[str, ...],
                  pipelines: dict[int, dict], source_patterns: tuple[str, ...], target_branches: tuple[str, ...],
-                 blocked_environments: tuple[str, ...]):
+                 blocked_environments: tuple[str, ...], repository_creation: dict | None = None):
         self.operations = operations
+        # {"projects": (...), "allowed_names": (...), "required_prefix": str | None,
+        #  "allowed_default_branches": (...)}; vacío = no se crea ningún repositorio.
+        self.repository_creation = repository_creation or {"projects": (), "allowed_names": (),
+                                                            "required_prefix": None, "allowed_default_branches": ()}
         self.projects = projects
         self.repositories = repositories
         self.pipelines = pipelines
@@ -142,7 +167,8 @@ class DevOpsWritePolicy:
             raise ConfigurationError("devops_write_policy.json: pull_requests inválido.")
         return cls(operations, projects, repositories, pipelines,
                    _str_list(prs.get("source_branch_patterns"), "source_branch_patterns"),
-                   _str_list(prs.get("target_branches"), "target_branches"), blocked)
+                   _str_list(prs.get("target_branches"), "target_branches"), blocked,
+                   _repository_creation(data.get("repository_creation")))
 
     def require(self, operation: str) -> None:
         if operation not in self.operations:
@@ -163,6 +189,46 @@ class DevOpsWritePolicy:
     def is_blocked_environment(self, *names: Any) -> bool:
         text = " ".join(str(n).casefold() for n in names if n)
         return any(re.search(rf"(^|[^a-z]){re.escape(m.casefold())}([^a-z]|$)", text) for m in self.blocked_environments)
+
+
+def _repository_creation(raw: Any) -> dict:
+    """Sección repository_creation de la política. Sin ella (o vacía) no se crea ningún repositorio."""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict) or set(raw) - {"projects", "allowed_names", "required_prefix",
+                                                "allowed_default_branches"}:
+        raise ConfigurationError("devops_write_policy.json: repository_creation inválido.")
+    projects = _str_list(raw.get("projects"), "repository_creation.projects")
+    names = _str_list(raw.get("allowed_names"), "repository_creation.allowed_names")
+    branches = _str_list(raw.get("allowed_default_branches"), "repository_creation.allowed_default_branches")
+    if any("*" in v or "?" in v or "[" in v for v in projects + names):
+        raise ConfigurationError("devops_write_policy.json: repository_creation no admite comodines.")
+    for name in names:
+        if not _REPO_NAME_RE.fullmatch(name) or name.endswith(".") or ".." in name:
+            raise ConfigurationError("devops_write_policy.json: nombre de repositorio inválido en allowed_names.")
+    prefix = raw.get("required_prefix")
+    if prefix is not None:
+        if not isinstance(prefix, str) or not prefix.strip() or not _REPO_NAME_RE.fullmatch(prefix.strip()):
+            raise ConfigurationError("devops_write_policy.json: required_prefix inválido.")
+        prefix = prefix.strip()
+        if any(not n.casefold().startswith(prefix.casefold()) for n in names):
+            raise ConfigurationError("devops_write_policy.json: todos los allowed_names deben usar required_prefix.")
+    for b in branches:
+        try:
+            azdo.validate_branch(b)
+        except InvalidParameterError:
+            raise ConfigurationError("devops_write_policy.json: rama inválida en allowed_default_branches.") from None
+    return {"projects": projects, "allowed_names": names, "required_prefix": prefix,
+            "allowed_default_branches": branches}
+
+
+def _repository_name(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidParameterError("name es obligatorio.")
+    name = value.strip()
+    if not _REPO_NAME_RE.fullmatch(name) or name.endswith(".") or ".." in name:
+        raise InvalidParameterError("Nombre de repositorio inválido (letras, números, '.', '_' y '-'; máx. 64).")
+    return name
 
 
 def _branch(value: Any, label: str) -> str:
@@ -196,7 +262,7 @@ def default_state_dir() -> Path:
 
 def write_readiness(approver_cls: type = abw.LocalDialogApprover) -> dict:
     reasons = []
-    if not (azdo.devops_pat(PIPELINES_RUN_PAT_ENV).strip() or azdo.devops_pat(PR_WRITE_PAT_ENV).strip()):
+    if not any(azdo.devops_pat(env).strip() for _, env in CREDENTIAL_ENVS):
         reasons.append(f"falta {azdo.PAT_ENV}")
     try:
         DevOpsWritePolicy.load()
@@ -212,7 +278,8 @@ def write_readiness(approver_cls: type = abw.LocalDialogApprover) -> dict:
 # ------------------------------------------------------------------- cliente
 
 class DevOpsWriteClient:
-    """Prepara y ejecuta (con aprobación) operaciones de pipelines y PR. Sin borrados ni merges."""
+    """Prepara y ejecuta (con aprobación) operaciones de pipelines, PR y creación de repositorios.
+    Sin borrados, merges, forks ni cambios de configuración de repositorios existentes."""
 
     def __init__(self, credentials: Mapping[str, str], policy: DevOpsWritePolicy, store: abw.OperationStore,
                  approver: Any, transport: devops_http.Transport | None = None, real_writes: bool | None = None,
@@ -223,13 +290,14 @@ class DevOpsWriteClient:
         self._transport = transport or devops_write_transport
         self._headers: dict[str, str] = {}
         self._readers: dict[str, devops_http.DevOpsReadClient] = {}
-        for kind, env in (("pipelines", PIPELINES_RUN_PAT_ENV), ("pull_requests", PR_WRITE_PAT_ENV)):
+        for kind, env in CREDENTIAL_ENVS:
             pat = credentials.get(kind)
             if pat:
                 self._headers[kind] = devops_http.basic_auth_header(pat, env)
                 self._readers[kind] = devops_http.DevOpsReadClient(pat, env, self._transport, timeout)
         if not self._headers:
-            raise ConfigurationError(f"No hay credenciales de escritura ({PIPELINES_RUN_PAT_ENV} / {PR_WRITE_PAT_ENV}).")
+            raise ConfigurationError("No hay credenciales de escritura ("
+                                     + " / ".join(env for _, env in CREDENTIAL_ENVS) + ").")
         self._policy = policy
         self._store = store
         self._approver = approver
@@ -244,8 +312,7 @@ class DevOpsWriteClient:
         readiness = write_readiness()
         if not readiness["ready"]:
             raise ConfigurationError("Escritura DevOps no disponible: " + "; ".join(readiness["reasons"]) + ".")
-        return cls({"pipelines": azdo.devops_pat(PIPELINES_RUN_PAT_ENV),
-                    "pull_requests": azdo.devops_pat(PR_WRITE_PAT_ENV)},
+        return cls({kind: azdo.devops_pat(env) for kind, env in CREDENTIAL_ENVS},
                    DevOpsWritePolicy.load(), abw.OperationStore(default_state_dir()), abw.LocalDialogApprover())
 
     def __repr__(self) -> str:
@@ -260,14 +327,19 @@ class DevOpsWriteClient:
         return self._readers[kind]
 
     def _write(self, op: abw.Operation) -> dict:
+        return self._send_write(op.tool, op.method, op.project, op.segments, op.body, op.api_version,
+                                op.content_type)
+
+    def _send_write(self, tool: str, method: str, project: str, segments: tuple[str, ...], body: Any,
+                    api_version: str = azdo.API_VERSION, content_type: str = "application/json") -> dict:
         if not self._allow_writes:
             raise WriteDisabledError(f"Escritura real de DevOps deshabilitada ({REAL_WRITES_ENV} no definida).")
-        url = devops_http.devops_url(op.project, op.segments, {}, op.api_version)
-        assert_allowed_write(op.method, url, op.body)
-        headers = {"Authorization": self._headers[CREDENTIAL_FOR[op.tool]], "Accept": "application/json",
-                   "Content-Type": op.content_type, "User-Agent": "MCP-LOCAL-AZUREBG/0.6 (controlled-write)",
+        url = devops_http.devops_url(project, segments, {}, api_version)
+        assert_allowed_write(method, url, body)
+        headers = {"Authorization": self._headers[CREDENTIAL_FOR[tool]], "Accept": "application/json",
+                   "Content-Type": content_type, "User-Agent": "MCP-LOCAL-AZUREBG/0.6 (controlled-write)",
                    "X-TFS-FedAuthRedirect": "Suppress"}
-        response = self._transport(op.method, url, headers, json.dumps(op.body).encode("utf-8"), self._timeout,
+        response = self._transport(method, url, headers, json.dumps(body).encode("utf-8"), self._timeout,
                                    azdo.MAX_RESPONSE_BYTES)
         if response.status == 400:
             raise InvalidParameterError("Azure DevOps rechazó la operación (HTTP 400).")
@@ -454,6 +526,60 @@ class DevOpsWriteClient:
                               ("git", "repositories", repo, "pullRequests", str(pid), "threads"), "POST", body, display,
                               target_id=pid, checks={"repository": repo})
 
+    # -- repositorios
+
+    def create_repository(self, name: str | None = None, project: str | None = None,
+                          default_branch: str | None = None, operation_id: str | None = None) -> dict:
+        if operation_id is not None:
+            self._execute_only(name=name, project=project, default_branch=default_branch)
+            return self._execute(operation_id, "create_repository")
+        self._policy.require("create_repository")
+        rule = self._policy.repository_creation
+        p = self._policy.project(project or azdo.PROJECT)
+        if p.casefold() not in {x.casefold() for x in rule["projects"]}:
+            raise azdo.NotFoundError("Proyecto no autorizado para crear repositorios.")
+        repo = _repository_name(name)
+        prefix = rule["required_prefix"]
+        if prefix and not repo.casefold().startswith(prefix.casefold()):
+            raise InvalidParameterError(f"El nombre debe comenzar con el prefijo obligatorio '{prefix}'.")
+        allowed = {n.casefold(): n for n in rule["allowed_names"]}
+        if repo.casefold() not in allowed:
+            raise InvalidParameterError("Nombre de repositorio no autorizado: requiere una entrada explícita en "
+                                        "repository_creation.allowed_names.")
+        repo = allowed[repo.casefold()]
+        branch = None
+        if default_branch is not None:
+            branch = _branch(default_branch, "Rama por defecto")
+            if branch not in rule["allowed_default_branches"]:
+                raise InvalidParameterError("Rama por defecto no autorizada por la política.")
+        if self._policy.is_blocked_environment(repo):
+            raise InvalidParameterError("El nombre del repositorio corresponde a un ambiente bloqueado (producción).")
+        reader = self._reader("create_repository")
+        info, _ = reader._get_json(None, ("projects", p))
+        project_id = info.get("id") if isinstance(info, dict) else None
+        if not isinstance(project_id, str) or not project_id:
+            raise azdo.NotFoundError("Proyecto no encontrado en Azure DevOps.")
+        self._check_repository_absent(p, repo)
+        body = {"name": repo, "project": {"id": project_id}}
+        display = {"summary": f"Crear repositorio Git {repo} en {p}"
+                              + (f" (rama por defecto {branch})" if branch else ""),
+                   "changes": [{"repository": repo, "project": p, "default_branch": branch}],
+                   "validations": ["Operación habilitada en la política", "Proyecto autorizado",
+                                   "Nombre en allowed_names" + (" y con prefijo obligatorio" if prefix else ""),
+                                   "El repositorio no existe"],
+                   "notes": ["Se crea vacío, sin fork ni importación. La rama por defecto se intenta fijar después "
+                             "de crearlo; si Azure DevOps la rechaza, se informa sin deshacer la creación."],
+                   "fields_affected": ["repository"]}
+        return self._register("create_repository", p, ("git", "repositories"), "POST", body, display,
+                              checks={"repository": repo, "default_branch": branch})
+
+    def _check_repository_absent(self, project: str, repo: str) -> None:
+        try:
+            self._reader("create_repository")._get_json(project, ("git", "repositories", repo))
+        except azdo.NotFoundError:
+            return
+        raise DuplicateError(f"Ya existe un repositorio llamado {repo} en {project}.")
+
     # -- ejecución
 
     def _execute(self, operation_id: str, tool: str) -> dict:
@@ -480,6 +606,12 @@ class DevOpsWriteClient:
                 self._check_no_open_pr(op.checks["repository"], op.checks["source"], op.checks["target"])
             elif tool in ("update_pull_request", "add_pull_request_comment"):
                 self._load_pr(tool, op.checks["repository"], op.target_id)
+            elif tool == "create_repository":
+                rule = self._policy.repository_creation
+                if (op.project.casefold() not in {x.casefold() for x in rule["projects"]}
+                        or op.checks["repository"].casefold() not in {n.casefold() for n in rule["allowed_names"]}):
+                    raise InvalidParameterError("La política ya no autoriza este repositorio.")
+                self._check_repository_absent(op.project, op.checks["repository"])
             self._executions += 1
             result = self._write(op)
         except AzureDevOpsError as err:
@@ -496,13 +628,39 @@ class DevOpsWriteClient:
                             "is_draft": result.get("isDraft"),
                             "web_url": f"https://{azdo.BASE_HOST}/{org}/{project}/_git/"
                                        f"{urllib.parse.quote(op.checks['repository'])}/pullrequest/{result.get('pullRequestId')}"})
+        elif tool == "create_repository":
+            outcome.update(self._repository_outcome(op, result))
         elif tool == "update_pull_request":
             outcome.update({"pull_request_id": op.target_id, "title": result.get("title")})
         else:
             outcome.update({"pull_request_id": op.target_id, "thread_id": result.get("id")})
         self._store.consume(op, outcome)
-        self._store.audit("executed", op, result_id=outcome.get("run_id") or outcome.get("pull_request_id"))
+        self._store.audit("executed", op, result_id=outcome.get("run_id") or outcome.get("pull_request_id")
+                          or outcome.get("repository_id"))
         return outcome
+
+    def _repository_outcome(self, op: abw.Operation, result: dict) -> dict:
+        """Solo id, nombre y URL web construida localmente (nunca remoteUrl/sshUrl ni credenciales)."""
+        repo_id = result.get("id") if isinstance(result.get("id"), str) else None
+        name = op.checks["repository"]
+        out: dict[str, Any] = {
+            "repository_id": repo_id, "name": name, "project": op.project,
+            "web_url": f"https://{azdo.BASE_HOST}/{azdo.ORGANIZATION}/{urllib.parse.quote(op.project)}/_git/"
+                       f"{urllib.parse.quote(name)}"}
+        branch = op.checks.get("default_branch")
+        if branch:
+            out["default_branch"] = branch
+            try:
+                if not repo_id:
+                    raise UpstreamError("Azure DevOps no devolvió el id del repositorio.")
+                self._send_write("create_repository", "PATCH", op.project, ("git", "repositories", repo_id),
+                                 {"defaultBranch": "refs/heads/" + branch})
+                out["default_branch_applied"] = True
+            except AzureDevOpsError as err:
+                out["default_branch_applied"] = False
+                out["warnings"] = [f"El repositorio se creó, pero no se pudo fijar la rama por defecto "
+                                   f"({err.kind}). Puede fijarse al hacer el primer push o desde Azure DevOps."]
+        return out
 
 
 def _check_main() -> int:
