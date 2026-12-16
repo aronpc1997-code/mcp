@@ -1,0 +1,9 @@
+{
+  "allowed_projects": ["TribuFinanciamiento"],
+  "denied_projects": [],
+  "allowed_operations": ["create_work_item", "link_work_items"],
+  "allowed_create_types": ["Task"],
+  "allowed_parent_types": ["User Story", "Spike"],
+  "allowed_link_types": ["parent"],
+  "assignable_identities": []
+}

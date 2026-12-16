@@ -1,0 +1,8 @@
+{
+  "server_url": "https://sonarcloud.io",
+  "allowed_organizations": ["*"],
+  "allowed_projects": ["*"],
+  "denied_organizations": [],
+  "denied_projects": [],
+  "read_only": true
+}

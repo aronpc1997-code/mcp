@@ -1,0 +1,4 @@
+{
+  "allowed_projects": ["*"],
+  "denied_projects": []
+}

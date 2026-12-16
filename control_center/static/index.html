@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Blue Demon MCP Control Center</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/brand/favicon-192.png">
+<link rel="apple-touch-icon" href="/brand/favicon-192.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img class="brand-emblem" src="/brand/emblem.png" alt="" width="40" height="40">
+    <div class="brand-text">
+      <span class="brand-company" data-brand="company">BLUE DEMON</span>
+      <strong class="brand-product" data-brand="short_name">MCP Control Center</strong>
+    </div>
+    <span class="status-pill" id="mgr-pill"><span class="dot" id="mgr-dot"></span><span id="mgr-version">conectando…</span></span>
+  </div>
+  <div class="top-actions">
+    <span class="connector-chip hidden" id="connector-chip" title="Conector MCP activo"></span>
+    <button type="button" class="icon-btn" id="theme-toggle" aria-label="Cambiar tema claro u oscuro" title="Cambiar tema"></button>
+  </div>
+  <nav id="tabs" aria-label="Secciones">
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="capabilities">Capacidades</button>
+    <button data-tab="processes">Procesos</button>
+    <button data-tab="logs">Logs</button>
+    <button data-tab="credentials">Credenciales</button>
+    <button data-tab="databases">Bases de datos</button>
+    <button data-tab="settings">Configuración</button>
+  </nav>
+</header>
+
+<main>
+  <section id="login" class="splash hidden">
+    <div class="splash-inner">
+      <img class="splash-logo" src="/brand/logo-full.png" alt="BLUE DEMON – Support Technology" width="333" height="288">
+      <h1 class="splash-title" data-brand="product_name">Blue Demon MCP Control Center</h1>
+      <p class="splash-sub">Administración local de servidores MCP</p>
+      <form id="login-form" class="splash-form">
+        <input type="password" id="login-token" autocomplete="off" placeholder="Token de acceso local" aria-label="Token de acceso">
+        <button type="submit" class="primary">Entrar</button>
+      </form>
+      <p class="error" id="login-error"></p>
+      <p class="splash-help">Abra el panel con <code>python -m control_center open</code>, o pegue el contenido de
+        <code>access.token</code> de la carpeta de estado del Control Center.</p>
+    </div>
+  </section>
+
+  <section id="dashboard" class="tab">
+    <div class="hero panel" id="hero"></div>
+    <div class="grid" id="cards"></div>
+    <div class="panel">
+      <h3>Verificaciones</h3>
+      <div class="row wrap">
+        <button data-action="probe-chatgpt">Probar servidor (perfil ChatGPT)</button>
+        <button data-action="probe-claude">Probar servidor (perfil Claude)</button>
+        <button data-action="check-azure">Verificar Azure DevOps</button>
+      </div>
+      <p class="muted">Las pruebas arrancan un servidor temporal y llaman <code>health_check</code>: no consultan Azure DevOps. «Verificar Azure DevOps» sí consulta metadatos con el PAT guardado.</p>
+      <pre id="check-output" class="output hidden"></pre>
+    </div>
+  </section>
+
+  <section id="capabilities" class="tab hidden">
+    <div class="panel">
+      <div class="row between wrap">
+        <h3>Capacidades por cliente</h3>
+        <div class="row">
+          <span id="pending-badge" class="badge warn hidden">Cambios pendientes</span>
+          <button id="cap-reset">Descartar</button>
+          <button id="cap-apply" class="primary">Revisar y aplicar</button>
+        </div>
+      </div>
+      <p class="muted" id="cap-note"></p>
+      <div class="table-wrap"><table class="caps">
+        <thead><tr><th>Capacidad</th><th>ChatGPT</th><th>Claude</th><th>Requisitos</th></tr></thead>
+        <tbody id="cap-body"></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section id="processes" class="tab hidden">
+    <div class="grid two">
+      <div class="panel" id="proc-chatgpt"></div>
+      <div class="panel" id="proc-claude"></div>
+    </div>
+  </section>
+
+  <section id="logs" class="tab hidden">
+    <div class="panel">
+      <div class="row wrap">
+        <select id="log-source" aria-label="Origen"><option value="control_center">Control Center</option><option value="chatgpt">Túnel ChatGPT</option></select>
+        <select id="log-level" aria-label="Nivel"><option value="">Todos los niveles</option><option value="error">Solo errores</option><option value="warn">Avisos y errores</option></select>
+        <button id="log-refresh">Actualizar</button>
+        <label class="check"><input type="checkbox" id="log-auto"> Auto (10 s)</label>
+      </div>
+      <div class="table-wrap"><table class="logs">
+        <thead><tr><th>Fecha y hora</th><th>Nivel</th><th>Componente</th><th>Mensaje</th></tr></thead>
+        <tbody id="log-body"></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section id="credentials" class="tab hidden">
+    <div class="panel">
+      <h3>Credenciales (Administrador de credenciales de Windows)</h3>
+      <p class="muted">Los valores nunca se muestran ni salen del equipo: el panel solo informa si existen. Se cifran con su identidad de Windows (DPAPI).</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Credencial</th><th>Clientes</th><th>Estado</th><th>Actualizada</th><th></th></tr></thead>
+        <tbody id="cred-body"></tbody>
+      </table></div>
+      <form id="cred-form" class="cred-form">
+        <h4>Guardar o reemplazar</h4>
+        <div class="row wrap">
+          <select id="cred-name" aria-label="Credencial"></select>
+          <input type="password" id="cred-value" autocomplete="new-password" placeholder="Valor" aria-label="Valor">
+          <label class="check"><input type="checkbox" id="cred-show"> Mostrar</label>
+          <button type="submit" class="primary">Guardar</button>
+        </div>
+        <p class="muted">Los procesos en ejecución conservan la credencial anterior hasta que se reinician.</p>
+      </form>
+    </div>
+  </section>
+
+  <section id="databases" class="tab hidden">
+    <div class="panel">
+      <div class="row between"><h3>Bases de datos</h3><button type="button" id="db-new" class="primary">Nuevo perfil</button></div>
+      <p class="muted">Perfiles de conexión para las herramientas db_* (ChatGPT y Claude). Solo lectura, TLS con validación de certificado siempre activa. Las contraseñas se guardan en el Administrador de credenciales y no se muestran. PROD admite solo metadatos. Las herramientas aparecen cuando se habilita la capacidad «Bases de datos (Blue Demon)» y se reinicia el proceso; los cambios de perfiles se aplican sin reiniciar.</p>
+      <p id="db-status" class="muted"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Perfil</th><th>Ambiente</th><th>Servidor</th><th>Bases</th><th>Niveles</th><th>Contraseña</th><th>Estado</th><th></th></tr></thead>
+        <tbody id="db-body"></tbody>
+      </table></div>
+      <pre class="output hidden" id="db-test-output"></pre>
+    </div>
+    <div class="panel hidden" id="db-editor">
+      <h3 id="db-editor-title">Perfil</h3>
+      <form id="db-form" class="form-grid">
+        <label>Id (minúsculas, dígitos, guiones) <input id="db-id" required maxlength="41"></label>
+        <label>Nombre <input id="db-name" maxlength="80"></label>
+        <label>Ambiente <select id="db-env"><option>DEV</option><option>CERT</option><option>PROD</option></select></label>
+        <label>Motor <select id="db-engine"><option value="sqlserver">SQL Server</option></select></label>
+        <label>Host (nombre del certificado o IP) <input id="db-host" required></label>
+        <label>Puerto <input type="number" id="db-port" min="1" max="65535" placeholder="1433"></label>
+        <label>Instancia (opcional) <input id="db-instance"></label>
+        <label>Nombre en el certificado (opcional, Driver 18) <input id="db-hnic"></label>
+        <label>Bases autorizadas (separadas por coma) <input id="db-databases" required></label>
+        <label>Esquemas autorizados (separados por coma) <input id="db-schemas" value="dbo"></label>
+        <label>Autenticación <select id="db-auth"><option value="sql_login">Login SQL</option><option value="windows_integrated">Windows integrada</option></select></label>
+        <label>Usuario SQL <input id="db-user" autocomplete="off"></label>
+        <fieldset class="full"><legend>Niveles</legend>
+          <label class="check"><input type="checkbox" id="db-tier-metadata" checked disabled> Metadatos</label>
+          <label class="check"><input type="checkbox" id="db-tier-named_queries"> Consultas registradas</label>
+          <label class="check"><input type="checkbox" id="db-tier-structured_query"> Consulta estructurada</label>
+        </fieldset>
+        <label class="full">Objetos consultables (esquema.nombre, uno por línea) <textarea id="db-objects" rows="3"></textarea></label>
+        <label class="full">Columnas bloqueadas adicionales (separadas por coma) <input id="db-blocked"></label>
+        <label class="full">Consultas registradas (JSON: [{"name","description","database","sql","params":[{"name","type"}]}]) <textarea id="db-named" rows="5" spellcheck="false">[]</textarea></label>
+        <div class="full"><h4>Límites</h4><div class="row wrap" id="db-limits"></div></div>
+        <label class="full">Descripción <input id="db-desc" maxlength="300"></label>
+        <label class="check full"><input type="checkbox" id="db-enabled"> Habilitado (visible para ChatGPT y Claude)</label>
+        <div class="full row"><button type="submit" class="primary">Guardar perfil</button><button type="button" id="db-cancel">Cancelar</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section id="settings" class="tab hidden">
+    <div class="panel">
+      <h3>Configuración</h3>
+      <form id="settings-form" class="form-grid">
+        <label>Puerto del panel <input type="number" id="set-port" min="1024" max="65535"></label>
+        <label>Nivel de log <select id="set-level"><option>debug</option><option>info</option><option>warning</option><option>error</option></select></label>
+        <label>Tamaño máximo de log (KB) <input type="number" id="set-logkb" min="64" max="51200"></label>
+        <label class="check"><input type="checkbox" id="set-auto-chatgpt"> Iniciar ChatGPT al iniciar sesión</label>
+        <label>Reintentos si no hay red <input type="number" id="set-retries" min="0" max="20"></label>
+        <label>Segundos entre reintentos <input type="number" id="set-retry-sec" min="10" max="600"></label>
+        <div class="full row"><button type="submit" class="primary">Guardar configuración</button></div>
+      </form>
+    </div>
+    <div class="panel">
+      <h3>Inicio automático de Windows</h3>
+      <p id="task-status"></p>
+      <p class="muted">La tarea se registra con un script aparte, después de revisar su vista previa. El panel no registra tareas.</p>
+      <pre class="output" id="task-commands"></pre>
+      <h4>Túnel</h4>
+      <p class="muted" id="tunnel-info"></p>
+    </div>
+  </section>
+</main>
+<footer class="foot" id="foot">
+  <img src="/brand/emblem.png" alt="" width="20" height="20">
+  <span><span data-brand="company">BLUE DEMON</span> · <span data-brand="tagline">Support Technology</span></span>
+  <span class="muted" id="foot-version"></span>
+</footer>
+
+<dialog id="modal">
+  <form method="dialog" id="modal-form">
+    <h3 id="modal-title"></h3>
+    <div id="modal-body"></div>
+    <div class="row end">
+      <button value="cancel">Cancelar</button>
+      <button value="ok" id="modal-ok" class="primary">Confirmar</button>
+    </div>
+  </form>
+</dialog>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>

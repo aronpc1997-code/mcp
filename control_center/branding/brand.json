@@ -1,0 +1,18 @@
+{
+  "product_name": "Blue Demon MCP Control Center",
+  "short_name": "MCP Control Center",
+  "company": "BLUE DEMON",
+  "tagline": "Support Technology",
+  "colors": {
+    "black": "#05070b",
+    "electric": "#1f6bff",
+    "cyan": "#19e3ff"
+  },
+  "contact": null,
+  "assets": {
+    "logo": "logo-full.png",
+    "emblem": "emblem.png",
+    "favicon": "favicon-32.png",
+    "favicon_large": "favicon-192.png"
+  }
+}

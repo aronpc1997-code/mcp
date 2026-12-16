@@ -1,0 +1,12 @@
+{
+  "projects": ["TribuFinanciamiento"],
+  "wikis": ["*"],
+  "read_paths": ["/"],
+  "write_rules": [
+    {
+      "wiki": "@projectWiki",
+      "paths": ["/Squad - Data"],
+      "operations": ["create_wiki_page", "update_wiki_page"]
+    }
+  ]
+}

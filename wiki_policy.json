@@ -1,0 +1,18 @@
+{
+  "projects": ["TribuFinanciamiento"],
+  "wikis": ["*"],
+  "read_paths": ["/"],
+  "write_rules": [
+    {
+      "wiki": "@projectWiki",
+      "paths": ["/Squad - Data"],
+      "operations": ["create_wiki_page", "update_wiki_page"]
+    },
+    {
+      "wiki": "1a501eb9-69c0-4a33-b565-27eac80edd9e",
+      "branch": "main",
+      "paths": ["/arquitectura/squad creditos comerciales/notificaciones reajuste de tasas"],
+      "operations": ["create_wiki_page", "update_wiki_page"]
+    }
+  ]
+}

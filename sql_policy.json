@@ -1,0 +1,28 @@
+{
+  "read_only": true,
+  "authentication": "windows_integrated",
+  "encrypt": true,
+  "trust_server_certificate": false,
+  "refuse_privileged_identity": true,
+  "servers": [
+    {
+      "alias": "buro-resp",
+      "server": "172.26.61.18,4433",
+      "databases": ["BG_BURO_RESP"],
+      "schemas": ["dbo"],
+      "environment": "no_verificado"
+    }
+  ],
+  "enabled_tools": [
+    "sql_health_check", "sql_list_databases", "sql_list_schemas", "sql_list_stored_procedures",
+    "sql_get_stored_procedure", "sql_get_sp_parameters", "sql_get_sp_dependencies", "sql_get_table_schema",
+    "sql_list_views", "sql_get_view_definition", "sql_get_function_definition", "sql_analyze_sp"
+  ],
+  "sql_agent_jobs": { "enabled": false },
+  "limits": {
+    "login_timeout_seconds": 10,
+    "query_timeout_seconds": 20,
+    "max_definition_chars": 200000,
+    "max_rows": 500
+  }
+}

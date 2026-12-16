@@ -1,0 +1,23 @@
+# Entorno virtual y cachés
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Respaldos, reportes y logs locales
+backup/
+reportes/
+*.log
+*.xlsx
+
+# Configuración local con datos del entorno (no subir)
+.mcp.json
+*.local.json
+*.env
+.env*
+
+# Credenciales y bóvedas
+*.pem
+*.pfx
+*.key
+secrets/

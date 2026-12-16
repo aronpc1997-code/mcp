@@ -1,0 +1,11 @@
+{
+  "allowed_operations": [],
+  "projects": ["TribuFinanciamiento"],
+  "repositories": ["neo-comercial-web-fe"],
+  "pipelines": [],
+  "pull_requests": {
+    "source_branch_patterns": [],
+    "target_branches": []
+  },
+  "blocked_environment_markers": []
+}
